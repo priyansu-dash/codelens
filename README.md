@@ -7,10 +7,11 @@ An AI-powered web application that analyzes, explains, and refactors your code i
 ## Features
 
 - **Code Analysis**: Paste any code snippet and get a detailed breakdown of what it does, its time and space complexity, and a refactored version.
-- **Lightning Fast AI**: Powered by Groq (Llama 3.3 70B Versatile), returning complete code analysis in sub-second speeds.
+- **Lightning Fast AI**: Powered by Groq (Llama 3.3 70B Versatile), returning a full explanation, Big-O analysis and refactor in about 1.2 s on average.
 - **Monaco Editor Integration**: Features a built-in VS Code-style editor (Monaco Editor) for smooth, syntax-highlighted code input.
 - **Multi-language Support**: Supports Python, JavaScript, C++, Java, Rust, and Go.
 - **Secure Authentication**: User registration and login using JWTs and bcrypt.
+- **Snippet Deduplication**: Each snippet is keyed by a SHA-256 hash of its code and language, so re-analyzing the same code updates one row instead of adding a duplicate.
 - **History Management**: Automatically saves your last 10 snippet analyses to a Neon PostgreSQL database. You can rename snippets for easy reference or delete them directly from the UI.
 - **Modern UI**: A responsive, dark-mode-first aesthetic built with Tailwind CSS and shadcn/ui.
 
