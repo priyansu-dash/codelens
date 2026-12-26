@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import Sidebar from "../components/layout/Sidebar";
 import TopBar from "../components/layout/TopBar";
 import CodeEditor from "../components/editor/CodeEditor";
@@ -18,6 +18,7 @@ export default function AppPage({ onLogout }) {
     // It's reset only when switching to a different snippet, New, or deleting the active one.
     const [chatMessages, setChatMessages] = useState([]);
     const [chatSessionKey, setChatSessionKey] = useState(0);
+    const selectReqRef = useRef(0);
 
     const resetChat = () => {
         setChatMessages([]);
@@ -31,6 +32,7 @@ export default function AppPage({ onLogout }) {
     }, []);
 
     const handleSelect = async (item) => {
+        const reqId = ++selectReqRef.current;
         if (item.id !== activeId) resetChat();
         setActiveId(item.id);
         setLanguage(item.language);
@@ -39,9 +41,12 @@ export default function AppPage({ onLogout }) {
 
         try {
             const { data } = await api.get(`/api/snippets/${item.id}`);
+            if (selectReqRef.current !== reqId) return;
             setCode(data.code);
+            setLanguage(data.language);
             setAnalysis(data.analysis);
         } catch {
+            if (selectReqRef.current !== reqId) return;
             setError("Failed to load snippet.");
         }
     };
@@ -71,6 +76,7 @@ export default function AppPage({ onLogout }) {
     };
 
     const handleRename = async (id, newLabel) => {
+        setError("");
         try {
             const { data } = await api.post(`/api/snippets/${id}/rename`, { label: newLabel });
             setHistory((prev) =>
@@ -78,8 +84,10 @@ export default function AppPage({ onLogout }) {
             );
         } catch (err) {
             console.error('Rename failed:', err.response?.data || err.message);
+            setError("Failed to rename snippet.");
         }
     };
+
     const handleAnalyze = async () => {
         if (!code.trim()) return;
         setAnalyzing(true);
@@ -87,21 +95,28 @@ export default function AppPage({ onLogout }) {
         setAnalysis(null);
 
         try {
-            const { data } = await api.post("/api/analyze", { code, language });
+            const payload = activeId != null
+                ? { code, language, snippetId: activeId }
+                : { code, language };
+            const { data } = await api.post("/api/analyze", payload);
 
-            setHistory((prev) => {
-                const existing = prev.find((h) => h.id === data.snippetId);
-                const newItem = {
-                    id: data.snippetId,
-                    language: data.language,
-                    first_line: data.firstLine,
-                    label: data.label ?? existing?.label ?? null,
-                    created_at: data.createdAt,
-                };
-                const filtered = prev.filter((h) => h.id !== newItem.id);
-                return [newItem, ...filtered].slice(0, 10);
-            });
-            setActiveId(data.snippetId);
+            if (data.snippetId != null) {
+                setHistory((prev) => {
+                    const existing = prev.find((h) => h.id === data.snippetId);
+                    const newItem = {
+                        id: data.snippetId,
+                        language: data.language,
+                        first_line: data.firstLine,
+                        label: data.label ?? existing?.label ?? null,
+                        created_at: data.createdAt,
+                    };
+                    if (existing) {
+                        return prev.map((h) => (h.id === newItem.id ? newItem : h));
+                    }
+                    return [newItem, ...prev].slice(0, 10);
+                });
+                setActiveId(data.snippetId);
+            }
             setAnalysis(data.analysis);
         } catch (err) {
             setError(err.response?.data?.error ?? "Analysis failed. Please try again.");

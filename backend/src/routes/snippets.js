@@ -1,15 +1,13 @@
 import express from 'express';
 import { query } from '../db.js';
 import { requireAuth } from '../middleware/auth.js';
-import { SNIPPET_LIMIT } from '../limits.js';
+import { SNIPPET_LIMIT, isValidSnippetId } from '../limits.js';
 
 const router = express.Router();
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 // Reject malformed :id params up front instead of letting Postgres throw 22P02 (→ 500)
 router.param('id', (req, res, next, id) => {
-    if (!UUID_RE.test(id)) return res.status(404).json({ error: 'Snippet not found.' });
+    if (!isValidSnippetId(id)) return res.status(404).json({ error: 'Snippet not found.' });
     next();
 });
 
@@ -65,6 +63,7 @@ router.get('/:id', requireAuth, async (req, res) => {
             } : null,
         });
     } catch (err) {
+        if (err.code === '22P02') return res.status(404).json({ error: 'Snippet not found.' });
         console.error('Fetch snippet error:', err);
         return res.status(500).json({ error: 'Internal server error.' });
     }
@@ -85,6 +84,7 @@ router.post('/:id/delete', requireAuth, async (req, res) => {
 
         return res.json({ deleted: true, id: result.rows[0].id });
     } catch (err) {
+        if (err.code === '22P02') return res.status(404).json({ error: 'Snippet not found.' });
         console.error('Delete snippet error:', err);
         return res.status(500).json({ error: 'Internal server error.' });
     }
@@ -114,6 +114,7 @@ router.post('/:id/rename', requireAuth, async (req, res) => {
 
         return res.json(result.rows[0]);
     } catch (err) {
+        if (err.code === '22P02') return res.status(404).json({ error: 'Snippet not found.' });
         console.error('Rename snippet error:', err);
         return res.status(500).json({ error: 'Internal server error.' });
     }

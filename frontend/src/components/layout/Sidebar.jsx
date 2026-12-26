@@ -49,13 +49,14 @@ export default function Sidebar({ history, activeId, onSelect, onNew, onDelete, 
     };
 
     const commitRename = useCallback(
-        (id) => {
+        (item) => {
             if (isCommitting.current) return;
             isCommitting.current = true;
 
             const val = editValue.trim();
-            if (val) {
-                onRename(id, val);
+            const currentName = (item.label || item.first_line || "").trim();
+            if (val && val !== currentName) {
+                onRename(item.id, val);
             }
             setEditingId(null);
             setEditValue("");
@@ -76,10 +77,10 @@ export default function Sidebar({ history, activeId, onSelect, onNew, onDelete, 
         });
     };
 
-    const handleKeyDown = (e, id) => {
+    const handleKeyDown = (e, item) => {
         if (e.key === "Enter") {
             e.preventDefault();
-            commitRename(id);
+            commitRename(item);
         } else if (e.key === "Escape") {
             cancelRename();
         }
@@ -143,8 +144,8 @@ export default function Sidebar({ history, activeId, onSelect, onNew, onDelete, 
                                 type="text"
                                 value={editValue}
                                 onChange={(e) => setEditValue(e.target.value)}
-                                onKeyDown={(e) => handleKeyDown(e, item.id)}
-                                onBlur={() => commitRename(item.id)}
+                                onKeyDown={(e) => handleKeyDown(e, item)}
+                                onBlur={() => commitRename(item)}
                                 onClick={(e) => e.stopPropagation()}
                                 onDoubleClick={(e) => e.stopPropagation()}
                                 maxLength={100}
@@ -157,6 +158,15 @@ export default function Sidebar({ history, activeId, onSelect, onNew, onDelete, 
 
                         {menuId === item.id && (
                             <div className="sidebar-dropdown" ref={menuRef}>
+                                <button
+                                    className="sidebar-dropdown-item"
+                                    onClick={(e) => {
+                                        setMenuId(null);
+                                        startRename(e, item);
+                                    }}
+                                >
+                                    Rename
+                                </button>
                                 <button
                                     className="sidebar-dropdown-item delete"
                                     onClick={(e) => handleDelete(e, item.id)}

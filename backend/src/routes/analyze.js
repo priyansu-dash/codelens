@@ -3,7 +3,7 @@ import crypto from 'crypto';
 import { groq, GROQ_MODEL, reasoningParams, describeGroqError } from '../llm.js';
 import { query } from '../db.js';
 import { requireAuth } from '../middleware/auth.js';
-import { validateCodeInput, SNIPPET_LIMIT } from '../limits.js';
+import { validateCodeInput, SNIPPET_LIMIT, isValidSnippetId } from '../limits.js';
 
 const router = express.Router();
 
@@ -50,7 +50,7 @@ export function validateAnalysis(obj) {
 
 // POST /api/analyze - Main code analysis endpoint
 router.post('/', requireAuth, async (req, res) => {
-    const { code, language } = req.body ?? {};
+    const { code, language, snippetId } = req.body ?? {};
 
     const inputError = validateCodeInput(code, language);
     if (inputError) return res.status(400).json({ error: inputError });
@@ -63,20 +63,39 @@ router.post('/', requireAuth, async (req, res) => {
         .update(code.trim() + '::' + lang)
         .digest('hex');
 
-    // Enforce per-user snippet limit (only for code this user hasn't analyzed before)
+    // If the user is re-analyzing an existing snippet, update it in place instead
+    // of creating a duplicate entry in their history.
+    let targetSnippetId = null;
     try {
-        const { rows } = await query(
-            `SELECT
-                 (SELECT COUNT(*) FROM snippets WHERE user_id = $1)::int AS count,
-                 EXISTS (SELECT 1 FROM snippets WHERE user_id = $1 AND code_hash = $2) AS already_exists`,
-            [req.userId, codeHash]
-        );
-        const { count, already_exists } = rows[0];
+        if (snippetId !== undefined && snippetId !== null && isValidSnippetId(snippetId)) {
+            try {
+                const existing = await query(
+                    `SELECT id FROM snippets WHERE id = $1 AND user_id = $2`,
+                    [snippetId, req.userId]
+                );
+                if (existing.rows.length > 0) {
+                    targetSnippetId = existing.rows[0].id;
+                }
+            } catch (err) {
+                if (err.code !== '22P02') throw err;
+            }
+        }
 
-        if (!already_exists && count >= SNIPPET_LIMIT) {
-            return res.status(429).json({
-                error: `You have reached the ${SNIPPET_LIMIT}-snippet limit. Delete a snippet to analyze new code.`,
-            });
+        // Enforce per-user snippet limit only when creating a brand-new snippet
+        if (targetSnippetId === null) {
+            const { rows } = await query(
+                `SELECT
+                     (SELECT COUNT(*) FROM snippets WHERE user_id = $1)::int AS count,
+                     EXISTS (SELECT 1 FROM snippets WHERE user_id = $1 AND code_hash = $2) AS already_exists`,
+                [req.userId, codeHash]
+            );
+            const { count, already_exists } = rows[0];
+
+            if (!already_exists && count >= SNIPPET_LIMIT) {
+                return res.status(429).json({
+                    error: `You have reached the ${SNIPPET_LIMIT}-snippet limit. Delete a snippet to analyze new code.`,
+                });
+            }
         }
     } catch (err) {
         console.error('[analyze] DB error during limit check:', err);
@@ -125,16 +144,51 @@ router.post('/', requireAuth, async (req, res) => {
     // Save the snippet and analysis to the database
     try {
         const firstLine = code.trim().split('\n')[0].slice(0, 255);
+        let snippet;
 
-        // Upsert snippet (same user + same hash = same row)
-        const snippetResult = await query(
-            `INSERT INTO snippets (user_id, language, code, code_hash, first_line)
-             VALUES ($1, $2, $3, $4, $5)
-             ON CONFLICT (user_id, code_hash) DO UPDATE SET updated_at = now()
-             RETURNING id, first_line, language, label, created_at`,
-            [req.userId, lang, code, codeHash, firstLine]
-        );
-        const snippet = snippetResult.rows[0];
+        if (targetSnippetId !== null) {
+            // If another snippet already has this exact code_hash, reuse it instead
+            // of violating UNIQUE (user_id, code_hash).
+            const duplicate = await query(
+                `SELECT id, first_line, language, label, created_at
+                 FROM snippets
+                 WHERE user_id = $1 AND code_hash = $2 AND id <> $3`,
+                [req.userId, codeHash, targetSnippetId]
+            );
+
+            if (duplicate.rows.length > 0) {
+                const updatedDup = await query(
+                    `UPDATE snippets
+                     SET updated_at = now()
+                     WHERE id = $1 AND user_id = $2
+                     RETURNING id, first_line, language, label, created_at`,
+                    [duplicate.rows[0].id, req.userId]
+                );
+                snippet = updatedDup.rows[0];
+            } else {
+                // Update the existing snippet in place, preserving its id, label, and created_at
+                const updated = await query(
+                    `UPDATE snippets
+                     SET language = $1, code = $2, code_hash = $3, first_line = $4, updated_at = now()
+                     WHERE id = $5 AND user_id = $6
+                     RETURNING id, first_line, language, label, created_at`,
+                    [lang, code, codeHash, firstLine, targetSnippetId, req.userId]
+                );
+                snippet = updated.rows[0];
+            }
+        }
+
+        if (!snippet) {
+            // Upsert new snippet (same user + same hash = same row)
+            const snippetResult = await query(
+                `INSERT INTO snippets (user_id, language, code, code_hash, first_line)
+                 VALUES ($1, $2, $3, $4, $5)
+                 ON CONFLICT (user_id, code_hash) DO UPDATE SET updated_at = now()
+                 RETURNING id, first_line, language, label, created_at`,
+                [req.userId, lang, code, codeHash, firstLine]
+            );
+            snippet = snippetResult.rows[0];
+        }
 
         // Upsert analysis
         await query(

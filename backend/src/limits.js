@@ -19,3 +19,13 @@ export function validateCodeInput(code, language) {
     if (language.length > MAX_LANGUAGE_CHARS) return 'language is invalid.';
     return null;
 }
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const INT_ID_RE = /^[1-9]\d{0,9}$/;
+
+// Accepts either positive integer IDs (legacy/live DB) or UUIDs (schema.sql).
+export function isValidSnippetId(id) {
+    if (typeof id === 'number') return Number.isInteger(id) && id > 0 && id <= 2147483647;
+    if (typeof id !== 'string') return false;
+    return INT_ID_RE.test(id) || UUID_RE.test(id);
+}
