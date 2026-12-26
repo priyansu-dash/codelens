@@ -1,13 +1,16 @@
 -- Migration: update tables to match application code
 -- Run this against your Neon DB if the tables already exist with the old schema.
 
--- ── Snippets: add first_line, updated_at, and unique constraint on code_hash ──
+-- ── Snippets: add first_line, updated_at, and per-user unique constraint ──────
 ALTER TABLE snippets ADD COLUMN IF NOT EXISTS first_line TEXT;
 ALTER TABLE snippets ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT now();
 
--- Drop old non-unique index on code_hash if it exists, then add unique constraint
+-- Replace any old index / global UNIQUE (code_hash) with UNIQUE (user_id, code_hash)
 DROP INDEX IF EXISTS snippets_code_hash_idx;
-ALTER TABLE snippets ADD CONSTRAINT snippets_code_hash_key UNIQUE (code_hash);
+ALTER TABLE snippets DROP CONSTRAINT IF EXISTS snippets_code_hash_key;
+ALTER TABLE snippets DROP CONSTRAINT IF EXISTS snippets_code_hash_unique; -- older duplicate of the above
+ALTER TABLE snippets DROP CONSTRAINT IF EXISTS snippets_user_id_code_hash_key;
+ALTER TABLE snippets ADD CONSTRAINT snippets_user_id_code_hash_key UNIQUE (user_id, code_hash);
 
 -- ── Analyses: replace JSONB complexity with separate columns ──────────────────
 ALTER TABLE analyses ADD COLUMN IF NOT EXISTS time_complexity  TEXT;

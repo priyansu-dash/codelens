@@ -1,3 +1,5 @@
+import ReactMarkdown from "react-markdown";
+
 export default function ComplexityTab({ data, loading }) {
     if (loading) {
         return (
@@ -32,9 +34,8 @@ export default function ComplexityTab({ data, loading }) {
             </div>
 
             <div className="complexity-notes">
-                {data.notes.split("\n\n").map((para, i) => (
-                    <p key={i} dangerouslySetInnerHTML={{ __html: para.replace(/\*\*(.*?)\*\*/g, "<strong>$1</strong>") }} />
-                ))}
+                {/* ReactMarkdown escapes raw HTML by default, so LLM output can't inject scripts */}
+                <ReactMarkdown>{data.notes || ""}</ReactMarkdown>
             </div>
         </div>
     );

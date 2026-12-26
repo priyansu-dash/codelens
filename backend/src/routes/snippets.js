@@ -1,8 +1,17 @@
 import express from 'express';
 import { query } from '../db.js';
 import { requireAuth } from '../middleware/auth.js';
+import { SNIPPET_LIMIT } from '../limits.js';
 
 const router = express.Router();
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// Reject malformed :id params up front instead of letting Postgres throw 22P02 (→ 500)
+router.param('id', (req, res, next, id) => {
+    if (!UUID_RE.test(id)) return res.status(404).json({ error: 'Snippet not found.' });
+    next();
+});
 
 // GET /api/snippets — history list
 router.get('/', requireAuth, async (req, res) => {
@@ -12,8 +21,8 @@ router.get('/', requireAuth, async (req, res) => {
              FROM snippets
              WHERE user_id = $1
              ORDER BY created_at DESC
-             LIMIT 10`,
-            [req.userId]
+             LIMIT $2`,
+            [req.userId, SNIPPET_LIMIT]
         );
         return res.json({ snippets: result.rows });
     } catch (err) {
@@ -83,7 +92,7 @@ router.post('/:id/delete', requireAuth, async (req, res) => {
 
 // POST /api/snippets/:id/rename — rename a snippet
 router.post('/:id/rename', requireAuth, async (req, res) => {
-    const { label } = req.body;
+    const { label } = req.body ?? {};
 
     if (typeof label !== 'string')
         return res.status(400).json({ error: 'label is required.' });

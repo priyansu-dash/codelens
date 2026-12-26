@@ -1,14 +1,14 @@
 import express from 'express';
 import crypto from 'crypto';
-import Groq from 'groq-sdk';
+import { groq, GROQ_MODEL, reasoningParams, describeGroqError } from '../llm.js';
 import { query } from '../db.js';
 import { requireAuth } from '../middleware/auth.js';
+import { validateCodeInput, SNIPPET_LIMIT } from '../limits.js';
 
 const router = express.Router();
-const groq = new Groq({ apiKey: process.env.GROQ_API_KEY });
 
 // Helper to build the Groq prompt
-function buildPrompt(code, language) {
+export function buildPrompt(code, language) {
     return `You are a senior software engineer performing code analysis. Analyze the following ${language} code and respond with ONLY a valid JSON object — no markdown, no backticks, no explanation outside the JSON.
 
 The JSON must have exactly these three keys:
@@ -29,72 +29,110 @@ ${code}
 \`\`\``;
 }
 
+// Returns a normalized analysis object, or null if the shape is invalid.
+export function validateAnalysis(obj) {
+    const isStr = (v) => typeof v === 'string';
+    if (!obj || typeof obj !== 'object') return null;
+    const { explanation, complexity, refactor } = obj;
+    if (!isStr(explanation) || !isStr(refactor)) return null;
+    if (!complexity || typeof complexity !== 'object') return null;
+    if (!isStr(complexity.time) || !isStr(complexity.space)) return null;
+    return {
+        explanation,
+        complexity: {
+            time: complexity.time,
+            space: complexity.space,
+            notes: isStr(complexity.notes) ? complexity.notes : '',
+        },
+        refactor,
+    };
+}
+
 // POST /api/analyze - Main code analysis endpoint
 router.post('/', requireAuth, async (req, res) => {
-    const { code, language } = req.body;
+    const { code, language } = req.body ?? {};
 
-    if (!code?.trim())
-        return res.status(400).json({ error: 'code is required.' });
-    if (!language?.trim())
-        return res.status(400).json({ error: 'language is required.' });
+    const inputError = validateCodeInput(code, language);
+    if (inputError) return res.status(400).json({ error: inputError });
 
-    // Deterministic hash — cache key + dedup key for snippets table
+    const lang = language.trim().toLowerCase();
+
+    // Deterministic hash — dedup key for this user's snippets
     const codeHash = crypto
         .createHash('sha256')
-        .update(code.trim() + '::' + language.toLowerCase())
+        .update(code.trim() + '::' + lang)
         .digest('hex');
 
-    // Enforce 10-snippet limit per user
-    const countResult = await query(
-        'SELECT COUNT(*) FROM snippets WHERE user_id = $1',
-        [req.userId]
-    );
-    const snippetCount = parseInt(countResult.rows[0].count, 10);
+    // Enforce per-user snippet limit (only for code this user hasn't analyzed before)
+    try {
+        const { rows } = await query(
+            `SELECT
+                 (SELECT COUNT(*) FROM snippets WHERE user_id = $1)::int AS count,
+                 EXISTS (SELECT 1 FROM snippets WHERE user_id = $1 AND code_hash = $2) AS already_exists`,
+            [req.userId, codeHash]
+        );
+        const { count, already_exists } = rows[0];
 
-    // Check if this is a new snippet (not a re-analysis of existing hash)
-    const existing = await query(
-        'SELECT id FROM snippets WHERE code_hash = $1',
-        [codeHash]
-    );
-    const isNew = existing.rows.length === 0;
-
-    if (isNew && snippetCount >= 10) {
-        return res.status(429).json({
-            error: 'You have reached the 10-snippet limit. Delete a snippet to analyze new code.',
-        });
+        if (!already_exists && count >= SNIPPET_LIMIT) {
+            return res.status(429).json({
+                error: `You have reached the ${SNIPPET_LIMIT}-snippet limit. Delete a snippet to analyze new code.`,
+            });
+        }
+    } catch (err) {
+        console.error('[analyze] DB error during limit check:', err);
+        return res.status(503).json({ error: 'Database is unavailable. Please try again shortly.' });
     }
 
     // Call Groq API for analysis
     let analysis;
     try {
         const completion = await groq.chat.completions.create({
-            model: 'llama-3.3-70b-versatile',
-            messages: [{ role: 'user', content: buildPrompt(code, language) }],
+            model: GROQ_MODEL,
+            messages: [{ role: 'user', content: buildPrompt(code, lang) }],
             temperature: 0.2,
-            max_tokens: 2048,
+            max_tokens: 8192,
+            response_format: { type: 'json_object' },
+            ...reasoningParams,
         });
 
-        const raw = completion.choices[0].message.content.trim();
+        const raw = (completion.choices?.[0]?.message?.content ?? '').trim();
 
-        // Strip markdown fences if the model ignores instructions
+        // Strip markdown fences in case the model ignores instructions
         const cleaned = raw.replace(/^```(?:json)?\n?/, '').replace(/\n?```$/, '');
-        analysis = JSON.parse(cleaned);
+
+        let parsed;
+        try {
+            parsed = JSON.parse(cleaned);
+        } catch (parseErr) {
+            console.error('[analyze] LLM returned invalid JSON:', parseErr.message, raw.slice(0, 500));
+            return res.status(502).json({ error: 'LLM returned an invalid response. Try again.' });
+        }
+
+        analysis = validateAnalysis(parsed);
+        if (!analysis) {
+            console.error('[analyze] LLM JSON has unexpected shape:', cleaned.slice(0, 500));
+            return res.status(502).json({ error: 'LLM returned an incomplete analysis. Try again.' });
+        }
     } catch (err) {
-        console.error('Groq/parse error:', err);
-        return res.status(502).json({ error: 'LLM analysis failed. Try again.' });
+        console.error('[analyze]', describeGroqError(err));
+        const status = err?.status === 429 ? 503 : 502;
+        const message = err?.status === 429
+            ? 'The AI service is busy right now. Please try again in a minute.'
+            : 'LLM analysis failed. Try again.';
+        return res.status(status).json({ error: message });
     }
 
     // Save the snippet and analysis to the database
     try {
         const firstLine = code.trim().split('\n')[0].slice(0, 255);
 
-        // Upsert snippet (same hash = same row)
+        // Upsert snippet (same user + same hash = same row)
         const snippetResult = await query(
             `INSERT INTO snippets (user_id, language, code, code_hash, first_line)
              VALUES ($1, $2, $3, $4, $5)
-             ON CONFLICT (code_hash) DO UPDATE SET updated_at = now()
-             RETURNING id, first_line, language, created_at`,
-            [req.userId, language.toLowerCase(), code, codeHash, firstLine]
+             ON CONFLICT (user_id, code_hash) DO UPDATE SET updated_at = now()
+             RETURNING id, first_line, language, label, created_at`,
+            [req.userId, lang, code, codeHash, firstLine]
         );
         const snippet = snippetResult.rows[0];
 
@@ -123,12 +161,13 @@ router.post('/', requireAuth, async (req, res) => {
             snippetId: snippet.id,
             firstLine: snippet.first_line,
             language: snippet.language,
+            label: snippet.label,
             createdAt: snippet.created_at,
             analysis,
             cached: false,
         });
     } catch (err) {
-        console.error('DB persist error:', err);
+        console.error('[analyze] DB persist error:', err);
         // Analysis succeeded — return it even if DB write fails
         return res.json({ analysis, cached: false, dbError: true });
     }

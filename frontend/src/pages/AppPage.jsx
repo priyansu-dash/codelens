@@ -14,6 +14,15 @@ export default function AppPage({ onLogout }) {
     const [analysis, setAnalysis] = useState(null);
     const [analyzing, setAnalyzing] = useState(false);
     const [error, setError] = useState("");
+    // Chat lives here (not in ChatTab) so edits/tab switches don't wipe it.
+    // It's reset only when switching to a different snippet, New, or deleting the active one.
+    const [chatMessages, setChatMessages] = useState([]);
+    const [chatSessionKey, setChatSessionKey] = useState(0);
+
+    const resetChat = () => {
+        setChatMessages([]);
+        setChatSessionKey((k) => k + 1);
+    };
 
     useEffect(() => {
         api.get("/api/snippets")
@@ -22,6 +31,7 @@ export default function AppPage({ onLogout }) {
     }, []);
 
     const handleSelect = async (item) => {
+        if (item.id !== activeId) resetChat();
         setActiveId(item.id);
         setLanguage(item.language);
         setAnalysis(null);
@@ -37,6 +47,7 @@ export default function AppPage({ onLogout }) {
     };
 
     const handleNew = () => {
+        resetChat();
         setActiveId(null);
         setCode("");
         setAnalysis(null);
@@ -48,6 +59,7 @@ export default function AppPage({ onLogout }) {
             await api.post(`/api/snippets/${id}/delete`);
             setHistory((prev) => prev.filter((h) => h.id !== id));
             if (activeId === id) {
+                resetChat();
                 setActiveId(null);
                 setCode("");
                 setAnalysis(null);
@@ -77,18 +89,19 @@ export default function AppPage({ onLogout }) {
         try {
             const { data } = await api.post("/api/analyze", { code, language });
 
-            const newItem = {
-                id: data.snippetId,
-                language: data.language,
-                first_line: data.firstLine,
-                created_at: data.createdAt,
-            };
-
             setHistory((prev) => {
+                const existing = prev.find((h) => h.id === data.snippetId);
+                const newItem = {
+                    id: data.snippetId,
+                    language: data.language,
+                    first_line: data.firstLine,
+                    label: data.label ?? existing?.label ?? null,
+                    created_at: data.createdAt,
+                };
                 const filtered = prev.filter((h) => h.id !== newItem.id);
                 return [newItem, ...filtered].slice(0, 10);
             });
-            setActiveId(newItem.id);
+            setActiveId(data.snippetId);
             setAnalysis(data.analysis);
         } catch (err) {
             setError(err.response?.data?.error ?? "Analysis failed. Please try again.");
@@ -130,7 +143,15 @@ export default function AppPage({ onLogout }) {
 
                     <div className="output-pane">
                         {error && <div className="analyze-error">{error}</div>}
-                        <OutputTabs analysis={analysis} loading={analyzing} />
+                        <OutputTabs
+                            analysis={analysis}
+                            loading={analyzing}
+                            code={code}
+                            language={language}
+                            chatMessages={chatMessages}
+                            setChatMessages={setChatMessages}
+                            chatSessionKey={chatSessionKey}
+                        />
                     </div>
                 </div>
             </div>

@@ -18,11 +18,13 @@ CREATE TABLE IF NOT EXISTS snippets (
   user_id    UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   language   TEXT NOT NULL,
   code       TEXT NOT NULL,
-  code_hash  TEXT NOT NULL UNIQUE,    -- SHA-256 of (code + '::' + language)
+  code_hash  TEXT NOT NULL,           -- SHA-256 of (code + '::' + language)
   first_line TEXT,                    -- first line of code for sidebar display
   label      TEXT,                    -- optional user-given name
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  -- Dedup is per user: two users analyzing identical code get separate rows
+  CONSTRAINT snippets_user_id_code_hash_key UNIQUE (user_id, code_hash)
 );
 
 CREATE INDEX IF NOT EXISTS snippets_user_id_idx ON snippets(user_id);
